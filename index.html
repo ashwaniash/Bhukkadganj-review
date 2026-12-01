@@ -129,38 +129,58 @@ button:disabled{opacity:.55}
 </section>
 
 <script>
-// Firebase Realtime Database URL यहाँ डालें / Put your Firebase Realtime Database URL here
-// e.g. "https://your-project-default-rtdb.firebaseio.com"
-// खाली रहने पर डेटा सिर्फ़ इसी डिवाइस में सेव होगा (टेस्टिंग) / If empty, data is saved only on this device (testing).
-const DB_URL = "";
+// Google Apps Script Web App URL (.../exec) यहाँ डालें / Paste your Google Apps Script Web App URL here.
+// खाली रहने पर टेस्टिंग मोड (डेटा सिर्फ़ इसी डिवाइस में) / If empty: testing mode (this device only).
+const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyTuSneQGNjAS_5Ux44tjSKVc-4uKIDS2XIH9ncqmK60xbp42kcZBEtVFdFVBUhtm4J1Q/exec";
 
 const C1 = [["Chinese","चाइनीज़","Chinese"],["South Indian","साउथ इंडियन","South Indian"],["Both","दोनों","Both"]];
 const C2 = [["Yes","हाँ, ज़रूर","Yes, definitely"],["Maybe","शायद","Maybe"],["No","नहीं","No"]];
 const $ = id => document.getElementById(id);
-const base = () => DB_URL.replace(/\/$/,"") + "/feedback.json";
+const LS = {
+  get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
+};
+function deviceId(){
+  let id = LS.get("bg_device");
+  if(!id){
+    id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+       : Date.now().toString(36)+Math.random().toString(36).slice(2,12);
+    LS.set("bg_device", id);
+  }
+  return id;
+}
 
 async function save(entry){
-  if(DB_URL){
-    const r = await fetch(base(),{method:"POST",body:JSON.stringify(entry)});
-    if(!r.ok) throw new Error("save failed");
-  }else{
-    const a = JSON.parse(localStorage.getItem("bg_fb2")||"[]"); a.push(entry);
-    localStorage.setItem("bg_fb2",JSON.stringify(a));
+  if(SCRIPT_URL){
+    const r = await fetch(SCRIPT_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(entry)});
+    const j = await r.json();
+    if(j.duplicate) return "duplicate";
+    if(!j.ok) throw new Error(j.error||"save failed");
+    return "ok";
   }
+  const a = JSON.parse(LS.get("bg_demo")||"[]"); a.push(entry);
+  LS.set("bg_demo",JSON.stringify(a));
+  return "ok";
 }
 async function load(){
-  if(DB_URL){
-    const d = await (await fetch(base())).json();
-    return d ? Object.values(d) : [];
+  const out = {cuisine:{},breakfast:{}};
+  if(SCRIPT_URL){
+    const j = await (await fetch(SCRIPT_URL+"?t="+Date.now())).json();
+    out.cuisine = j.cuisine||{}; out.breakfast = j.breakfast||{};
+    return out;
   }
-  return JSON.parse(localStorage.getItem("bg_fb2")||"[]");
+  JSON.parse(LS.get("bg_demo")||"[]").forEach(x=>{
+    out.cuisine[x.cuisine] = (out.cuisine[x.cuisine]||0)+1;
+    out.breakfast[x.breakfast] = (out.breakfast[x.breakfast]||0)+1;
+  });
+  return out;
 }
-function bars(el, opts, key, list){
+function bars(el, opts, counts){
   el.textContent = "";
-  const n = list.length || 1;
+  const sum = opts.reduce((t,o)=>t+(counts[o[0]]||0),0) || 1;
   opts.forEach(([v,hi,en])=>{
-    const c = list.filter(x=>x[key]===v).length;
-    const p = Math.round(c/n*100);
+    const c = counts[v]||0;
+    const p = Math.round(c/sum*100);
     const row = document.createElement("div"); row.className="row";
     const l = document.createElement("div"); l.className="l";
     const b = document.createElement("b"); b.textContent = en+" / "+hi;
@@ -174,14 +194,22 @@ function bars(el, opts, key, list){
 }
 async function render(){
   try{
-    const list = await load();
-    $("total").textContent = list.length+" people have given feedback so far / अब तक "+list.length+" लोगों ने फ़ीडबैक दिया";
-    bars($("r1"),C1,"cuisine",list);
-    bars($("r2"),C2,"breakfast",list);
-    $("mode").textContent = DB_URL ? "" : "Testing mode: data is saved on this device only. / टेस्टिंग मोड: डेटा अभी सिर्फ़ इसी डिवाइस पर सेव हो रहा है।";
+    const d = await load();
+    const n = C1.reduce((t,o)=>t+(d.cuisine[o[0]]||0),0);
+    $("total").textContent = n+" people have given feedback so far / अब तक "+n+" लोगों ने फ़ीडबैक दिया";
+    bars($("r1"),C1,d.cuisine);
+    bars($("r2"),C2,d.breakfast);
+    $("mode").textContent = SCRIPT_URL ? "" : "Testing mode: data is saved on this device only. / टेस्टिंग मोड: डेटा अभी सिर्फ़ इसी डिवाइस पर सेव हो रहा है।";
   }catch(e){ $("total").textContent = "Could not load results. / नतीजे लोड नहीं हो पाए।"; }
 }
 function showErr(m){ $("err").textContent = m; $("err").style.display = "block"; }
+function showDone(already){
+  $("f").style.display = "none"; $("thanks").style.display = "block";
+  if(already){
+    document.querySelector("#thanks h3").textContent = "Your feedback has already been submitted. Thank you!";
+    document.querySelector("#thanks p").style.display = "none";
+  }
+}
 
 $("f").addEventListener("submit", async e=>{
   e.preventDefault();
@@ -191,14 +219,17 @@ $("f").addEventListener("submit", async e=>{
   $("err").style.display = "none";
   $("btn").disabled = true;
   try{
-    await save({cuisine:cu.value, breakfast:br.value, msg:$("msg").value.trim().slice(0,300), t:Date.now()});
-    $("f").style.display = "none"; $("thanks").style.display = "block";
+    const st = await save({cuisine:cu.value, breakfast:br.value, msg:$("msg").value.trim().slice(0,300), deviceId:deviceId(), t:Date.now()});
+    LS.set("bg_done","1");
+    showDone(st==="duplicate");
     await render();
   }catch(x){
     showErr("Could not submit, please try again. / जमा नहीं हो पाया, कृपया दोबारा कोशिश करें।");
     $("btn").disabled = false;
   }
 });
+
+if(LS.get("bg_done")==="1") showDone(true);
 render();
 </script>
 </body>
