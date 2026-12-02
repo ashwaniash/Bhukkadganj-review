@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bhukkadganj | भुक्कड़गंज Feedback</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://script.google.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Hind:wght@400;500;600&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 :root{--g:#2f5d1e;--g2:#4c8a2b;--gl:#e9f2dc;--cream:#faf6ec;--ink:#1d2a17;--mut:#6a7461;--line:#e2dcc9;--acc:#e8a317}
@@ -140,13 +141,54 @@ const LS = {
   get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
   set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
 };
-function deviceId(){
-  let id = LS.get("bg_device");
+// एक ही निशान तीन जगह रखते हैं (localStorage + cookie + IndexedDB), ताकि एक जगह से मिटने पर भी बाक़ी से पता चल जाए।
+// The mark is kept in three places so clearing one of them does not reset it.
+function cGet(k){
+  try{ const m = document.cookie.match(new RegExp("(?:^|; )"+k+"=([^;]*)")); return m ? decodeURIComponent(m[1]) : null; }
+  catch(e){ return null; }
+}
+function cSet(k,v){
+  try{ document.cookie = k+"="+encodeURIComponent(v)+"; max-age="+(400*86400)+"; path=/; SameSite=Lax"; }catch(e){}
+}
+function idb(){
+  return new Promise((res,rej)=>{
+    try{
+      const r = indexedDB.open("bg_store",1);
+      r.onupgradeneeded = ()=>r.result.createObjectStore("kv");
+      r.onsuccess = ()=>res(r.result);
+      r.onerror = ()=>rej(r.error);
+    }catch(e){ rej(e); }
+  });
+}
+async function iGet(k){
+  try{
+    const db = await idb();
+    return await new Promise(res=>{
+      const q = db.transaction("kv").objectStore("kv").get(k);
+      q.onsuccess = ()=>res(q.result===undefined ? null : q.result);
+      q.onerror = ()=>res(null);
+    });
+  }catch(e){ return null; }
+}
+async function iSet(k,v){
+  try{
+    const db = await idb();
+    await new Promise(res=>{
+      const t = db.transaction("kv","readwrite");
+      t.objectStore("kv").put(v,k);
+      t.oncomplete = ()=>res(); t.onerror = ()=>res();
+    });
+  }catch(e){}
+}
+async function getAll(k){ return LS.get(k) || cGet(k) || await iGet(k); }
+async function setAll(k,v){ LS.set(k,v); cSet(k,v); await iSet(k,v); }
+async function deviceId(){
+  let id = await getAll("bg_device");
   if(!id){
     id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
        : Date.now().toString(36)+Math.random().toString(36).slice(2,12);
-    LS.set("bg_device", id);
   }
+  await setAll("bg_device", id);
   return id;
 }
 
@@ -192,15 +234,26 @@ function bars(el, opts, counts){
     requestAnimationFrame(()=>requestAnimationFrame(()=>i.style.width=p+"%"));
   });
 }
+function paint(d){
+  const n = C1.reduce((t,o)=>t+(d.cuisine[o[0]]||0),0);
+  $("total").textContent = n+" people have given feedback so far / अब तक "+n+" लोगों ने फ़ीडबैक दिया";
+  bars($("r1"),C1,d.cuisine);
+  bars($("r2"),C2,d.breakfast);
+  $("mode").textContent = SCRIPT_URL ? "" : "Testing mode: data is saved on this device only. / टेस्टिंग मोड: डेटा अभी सिर्फ़ इसी डिवाइस पर सेव हो रहा है।";
+}
+// 1) पिछली बार के सेव किए नतीजे तुरंत दिखाओ  2) लाइव डेटा आते ही अपडेट करो और फ़ोन में फिर सेव करो
+// 1) show last saved results instantly  2) update from live backend and save again on the phone
 async function render(){
+  let cached = null;
+  try{ cached = JSON.parse(LS.get("bg_results")||"null"); }catch(e){}
+  if(cached && cached.cuisine && cached.breakfast) paint(cached);
   try{
     const d = await load();
-    const n = C1.reduce((t,o)=>t+(d.cuisine[o[0]]||0),0);
-    $("total").textContent = n+" people have given feedback so far / अब तक "+n+" लोगों ने फ़ीडबैक दिया";
-    bars($("r1"),C1,d.cuisine);
-    bars($("r2"),C2,d.breakfast);
-    $("mode").textContent = SCRIPT_URL ? "" : "Testing mode: data is saved on this device only. / टेस्टिंग मोड: डेटा अभी सिर्फ़ इसी डिवाइस पर सेव हो रहा है।";
-  }catch(e){ $("total").textContent = "Could not load results. / नतीजे लोड नहीं हो पाए।"; }
+    LS.set("bg_results", JSON.stringify(d));
+    paint(d);
+  }catch(e){
+    if(!cached) $("total").textContent = "Could not load results. / नतीजे लोड नहीं हो पाए।";
+  }
 }
 function showErr(m){ $("err").textContent = m; $("err").style.display = "block"; }
 function showDone(already){
@@ -219,8 +272,8 @@ $("f").addEventListener("submit", async e=>{
   $("err").style.display = "none";
   $("btn").disabled = true;
   try{
-    const st = await save({cuisine:cu.value, breakfast:br.value, msg:$("msg").value.trim().slice(0,300), deviceId:deviceId(), t:Date.now()});
-    LS.set("bg_done","1");
+    const st = await save({cuisine:cu.value, breakfast:br.value, msg:$("msg").value.trim().slice(0,300), deviceId:await deviceId(), t:Date.now()});
+    await setAll("bg_done","1");
     showDone(st==="duplicate");
     await render();
   }catch(x){
@@ -229,7 +282,10 @@ $("f").addEventListener("submit", async e=>{
   }
 });
 
-if(LS.get("bg_done")==="1") showDone(true);
+(async()=>{
+  await deviceId();
+  if(await getAll("bg_done")==="1"){ await setAll("bg_done","1"); showDone(true); }
+})();
 render();
 </script>
 </body>
